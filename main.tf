@@ -13,6 +13,11 @@ locals {
     null
   )
 
+  use_route53 = var.route53_zone_name != null
+  # "" rather than null when unused: Terraform < 1.12 does not short-circuit
+  # `||`, so the zone precondition below still evaluates this.
+  zone_name = local.use_route53 ? trimsuffix(var.route53_zone_name, ".") : ""
+
   # One validation record per hostname. Keyed on the input hostnames (known at
   # plan time) rather than on the certificate's computed attributes.
   validation_options = {
@@ -61,6 +66,18 @@ resource "aws_s3_bucket" "this" {
     precondition {
       condition     = var.acm_certificate_arn == null || local.use_custom_domain
       error_message = "acm_certificate_arn requires domain_names: a certificate is only used for custom hostnames."
+    }
+
+    precondition {
+      condition     = !local.use_route53 || local.use_custom_domain
+      error_message = "route53_zone_name requires domain_names: there are no records to create for the CloudFront domain alone."
+    }
+
+    precondition {
+      condition = !local.use_route53 || alltrue([
+        for h in var.domain_names : h == local.zone_name || endswith(h, ".${local.zone_name}")
+      ])
+      error_message = "Every entry in domain_names must be inside route53_zone_name (\"${local.zone_name}\")."
     }
 
     precondition {
@@ -199,6 +216,27 @@ resource "aws_acm_certificate" "this" {
   }
 }
 
+data "aws_route53_zone" "this" {
+  count = local.use_route53 ? 1 : 0
+
+  name         = local.zone_name
+  private_zone = false
+}
+
+resource "aws_route53_record" "validation" {
+  for_each = local.use_route53 && local.create_certificate ? toset(var.domain_names) : toset([])
+
+  zone_id = data.aws_route53_zone.this[0].zone_id
+  name    = local.validation_options[each.key].resource_record_name
+  type    = local.validation_options[each.key].resource_record_type
+  records = [local.validation_options[each.key].resource_record_value]
+  ttl     = 300
+
+  # Validation records are deterministic for a given hostname and account and
+  # carry no traffic. Overwriting a leftover copy from an earlier attempt is safe.
+  allow_overwrite = true
+}
+
 # Without Route 53 this waits until you have created the validation records.
 # See "Using another DNS provider" in the README.
 resource "aws_acm_certificate_validation" "this" {
@@ -206,7 +244,8 @@ resource "aws_acm_certificate_validation" "this" {
 
   region = "us-east-1"
 
-  certificate_arn = aws_acm_certificate.this[0].arn
+  certificate_arn         = aws_acm_certificate.this[0].arn
+  validation_record_fqdns = local.use_route53 ? [for r in aws_route53_record.validation : r.fqdn] : null
 }
 
 # -----------------------------------------------------------------------------
@@ -298,4 +337,31 @@ resource "aws_cloudfront_distribution" "this" {
   }
 
   tags = local.tags
+}
+
+# -----------------------------------------------------------------------------
+# DNS (Route 53 mode only)
+# -----------------------------------------------------------------------------
+
+resource "aws_route53_record" "alias" {
+  for_each = local.use_route53 ? {
+    for pair in setproduct(var.domain_names, ["A", "AAAA"]) : "${pair[0]}/${pair[1]}" => {
+      name = pair[0]
+      type = pair[1]
+    }
+  } : {}
+
+  zone_id = data.aws_route53_zone.this[0].zone_id
+  name    = each.value.name
+  type    = each.value.type
+
+  # Never take over an existing record silently. If the hostname already
+  # points somewhere, apply fails and you decide how to cut over.
+  allow_overwrite = false
+
+  alias {
+    name                   = aws_cloudfront_distribution.this.domain_name
+    zone_id                = aws_cloudfront_distribution.this.hosted_zone_id
+    evaluate_target_health = false
+  }
 }

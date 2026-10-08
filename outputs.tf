@@ -39,7 +39,7 @@ output "acm_certificate_arn" {
 }
 
 output "certificate_validation_records" {
-  description = "DNS records that prove domain ownership to ACM, one per hostname. Empty unless the module creates the certificate. Without Route 53, create these at your DNS provider (phase 1 in the README)."
+  description = "DNS records that prove domain ownership to ACM, one per hostname. Empty unless the module creates the certificate. Created automatically in Route 53 mode; otherwise create these at your DNS provider (phase 1 in the README)."
   value = [
     for h in var.domain_names : {
       hostname = h
@@ -51,7 +51,7 @@ output "certificate_validation_records" {
 }
 
 output "site_dns_records" {
-  description = "DNS records that send each hostname in domain_names to CloudFront. Without Route 53, create these at your DNS provider. A zone apex cannot be a CNAME: use your provider's ALIAS, ANAME, or CNAME-flattening record instead."
+  description = "DNS records that send each hostname in domain_names to CloudFront. Created automatically (as A/AAAA aliases) in Route 53 mode; otherwise create these at your DNS provider. A zone apex cannot be a CNAME: use your provider's ALIAS, ANAME, or CNAME-flattening record instead."
   value = [
     for h in var.domain_names : {
       name  = h
@@ -59,6 +59,11 @@ output "site_dns_records" {
       value = aws_cloudfront_distribution.this.domain_name
     }
   ]
+}
+
+output "dns_managed_by_module" {
+  description = "True when the module created the DNS records in Route 53; false when you must create site_dns_records (and certificate_validation_records) yourself."
+  value       = local.use_route53
 }
 
 output "deploy_policy_json" {

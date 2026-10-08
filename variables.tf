@@ -44,6 +44,17 @@ variable "acm_certificate_arn" {
   }
 }
 
+variable "route53_zone_name" {
+  description = "Public Route 53 hosted zone that contains every entry in domain_names. When set, the module creates the A/AAAA alias records and, if it creates the certificate, the validation records. When null, those records are returned as outputs for you to create at your DNS provider. Requires domain_names."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.route53_zone_name == null || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\\.?$", var.route53_zone_name))
+    error_message = "route53_zone_name must be a lowercase domain name, e.g. \"example.com\"."
+  }
+}
+
 variable "index_document" {
   description = "Object served for \"/\" and, when rewrite_directory_index is true, for every path ending in \"/\"."
   type        = string

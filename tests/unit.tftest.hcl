@@ -30,6 +30,12 @@ mock_provider "aws" {
     }
   }
 
+  mock_data "aws_route53_zone" {
+    defaults = {
+      zone_id = "Z0000000000TEST"
+    }
+  }
+
   mock_resource "aws_cloudfront_function" {
     defaults = {
       arn = "arn:aws:cloudfront::000000000000:function/test"
@@ -286,6 +292,124 @@ run "rejects_duplicate_domains" {
     domain_names = ["example.com", "example.com"]
   }
   expect_failures = [var.domain_names]
+}
+
+# -----------------------------------------------------------------------------
+# DNS
+# -----------------------------------------------------------------------------
+
+run "external_dns_creates_no_route53_records" {
+  variables {
+    domain_names = ["example.com", "www.example.com"]
+  }
+
+  assert {
+    condition     = length(data.aws_route53_zone.this) == 0
+    error_message = "No hosted zone lookup should happen without route53_zone_name."
+  }
+  assert {
+    condition     = length(aws_route53_record.validation) == 0 && length(aws_route53_record.alias) == 0
+    error_message = "No Route 53 records should be created without route53_zone_name."
+  }
+  assert {
+    condition     = aws_acm_certificate_validation.this[0].validation_record_fqdns == null
+    error_message = "External DNS mode should not pass validation FQDNs."
+  }
+  assert {
+    condition     = output.dns_managed_by_module == false
+    error_message = "dns_managed_by_module should be false in external DNS mode."
+  }
+}
+
+run "route53_creates_validation_and_alias_records" {
+  variables {
+    domain_names      = ["example.com", "www.example.com"]
+    route53_zone_name = "example.com"
+  }
+
+  assert {
+    condition     = output.dns_managed_by_module
+    error_message = "dns_managed_by_module should be true in Route 53 mode."
+  }
+  assert {
+    condition     = data.aws_route53_zone.this[0].private_zone == false && data.aws_route53_zone.this[0].name == "example.com"
+    error_message = "Zone lookup must target the public zone."
+  }
+  assert {
+    condition     = length(aws_route53_record.validation) == 2
+    error_message = "One validation record per hostname."
+  }
+  assert {
+    condition     = aws_route53_record.validation["www.example.com"].name == "_a2.www.example.com." && aws_route53_record.validation["www.example.com"].records == toset(["_b2.acm-validations.aws."])
+    error_message = "Validation records should come from the certificate."
+  }
+  assert {
+    condition     = toset(keys(aws_route53_record.alias)) == toset(["example.com/A", "example.com/AAAA", "www.example.com/A", "www.example.com/AAAA"])
+    error_message = "Each hostname needs an A and an AAAA alias (IPv6 is enabled)."
+  }
+  assert {
+    condition     = alltrue([for r in aws_route53_record.alias : r.allow_overwrite == false])
+    error_message = "Alias records must never overwrite existing records silently."
+  }
+  assert {
+    condition = alltrue([for r in aws_route53_record.alias :
+      one(r.alias).name == "d111111abcdef8.cloudfront.net" && one(r.alias).zone_id == "Z2FDTNDATAQYW2"
+    ])
+    error_message = "Alias records should point at the distribution."
+  }
+  assert {
+    condition     = aws_acm_certificate_validation.this[0].validation_record_fqdns == toset([for r in aws_route53_record.validation : r.fqdn])
+    error_message = "Route 53 mode should wait on the created validation records."
+  }
+}
+
+run "route53_with_existing_certificate_creates_only_aliases" {
+  variables {
+    domain_names        = ["www.example.com"]
+    acm_certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-1111-1111-111111111111"
+    route53_zone_name   = "example.com."
+  }
+
+  assert {
+    condition     = data.aws_route53_zone.this[0].name == "example.com"
+    error_message = "Trailing dot on the zone name should be normalised."
+  }
+  assert {
+    condition     = length(aws_route53_record.validation) == 0
+    error_message = "No validation records for a certificate the module didn't create."
+  }
+  assert {
+    condition     = toset(keys(aws_route53_record.alias)) == toset(["www.example.com/A", "www.example.com/AAAA"])
+    error_message = "Alias records should still be created."
+  }
+}
+
+run "route53_rejects_hostname_outside_zone" {
+  command = plan
+  variables {
+    # Both names are in the mocked certificate; the apex is outside this zone.
+    domain_names      = ["example.com", "www.example.com"]
+    route53_zone_name = "www.example.com"
+  }
+  expect_failures = [aws_s3_bucket.this]
+}
+
+run "route53_rejects_suffix_lookalike" {
+  command = plan
+  variables {
+    # "example.com" ends with "ample.com" but is not inside it.
+    domain_names      = ["example.com"]
+    route53_zone_name = "ample.com"
+  }
+  expect_failures = [aws_s3_bucket.this]
+}
+
+run "route53_requires_domain_names" {
+  command = plan
+  variables {
+    route53_zone_name = "example.com"
+  }
+  expect_failures = [aws_s3_bucket.this]
 }
 
 # -----------------------------------------------------------------------------
