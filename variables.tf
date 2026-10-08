@@ -106,6 +106,39 @@ variable "response_headers_policy_id" {
   default     = null
 }
 
+variable "geo_restriction" {
+  description = "Country-level allow or block list, enforced by CloudFront at no extra cost (no WAF needed). type is \"whitelist\" (only these countries) or \"blacklist\" (all but these); locations are ISO 3166-1 alpha-2 codes such as \"US\". Blocked viewers get a 403. When null, every country is served."
+  type = object({
+    type      = string
+    locations = list(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.geo_restriction == null || contains(["whitelist", "blacklist"], try(var.geo_restriction.type, ""))
+    error_message = "geo_restriction.type must be \"whitelist\" or \"blacklist\"."
+  }
+
+  validation {
+    condition = var.geo_restriction == null || (
+      length(try(var.geo_restriction.locations, [])) > 0 &&
+      alltrue([for c in try(var.geo_restriction.locations, []) : can(regex("^[A-Z]{2}$", c))])
+    )
+    error_message = "geo_restriction.locations must be a non-empty list of uppercase ISO 3166-1 alpha-2 country codes, e.g. [\"US\", \"CA\"]."
+  }
+}
+
+variable "web_acl_arn" {
+  description = "ARN of an existing AWS WAF (v2) web ACL to attach, created with scope CLOUDFRONT in us-east-1. The module never creates a web ACL: WAF has a standing monthly charge. When null, no WAF is attached."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.web_acl_arn == null || can(regex("^arn:aws[a-z-]*:wafv2:us-east-1:[0-9]{12}:global/webacl/[A-Za-z0-9_-]+/[0-9a-f-]+$", var.web_acl_arn))
+    error_message = "web_acl_arn must be a WAFv2 web ACL ARN with CLOUDFRONT scope, e.g. arn:aws:wafv2:us-east-1:111111111111:global/webacl/name/id. Regional web ACLs and classic WAF can't be attached to CloudFront."
+  }
+}
+
 variable "versioning" {
   description = "Enable S3 versioning, so an overwritten or deleted object can be recovered. Old versions are billed as storage until they expire after noncurrent_version_expiration_days. Off by default because site content is normally rebuilt from source."
   type        = bool

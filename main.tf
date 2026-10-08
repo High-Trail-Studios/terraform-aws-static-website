@@ -321,9 +321,12 @@ resource "aws_cloudfront_distribution" "this" {
     }
   }
 
+  web_acl_id = var.web_acl_arn
+
   restrictions {
     geo_restriction {
-      restriction_type = "none"
+      restriction_type = var.geo_restriction == null ? "none" : var.geo_restriction.type
+      locations        = var.geo_restriction == null ? [] : var.geo_restriction.locations
     }
   }
 

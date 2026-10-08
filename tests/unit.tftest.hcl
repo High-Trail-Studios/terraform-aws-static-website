@@ -500,6 +500,85 @@ run "rejects_spa_mode_with_error_document" {
 }
 
 # -----------------------------------------------------------------------------
+# Geo restriction and WAF
+# -----------------------------------------------------------------------------
+
+run "no_geo_restriction_or_waf_by_default" {
+  command = plan
+
+  assert {
+    condition     = one(one(aws_cloudfront_distribution.this.restrictions).geo_restriction).restriction_type == "none"
+    error_message = "Every country should be served by default."
+  }
+  assert {
+    condition     = aws_cloudfront_distribution.this.web_acl_id == null
+    error_message = "No WAF by default (it has a standing monthly cost)."
+  }
+}
+
+run "geo_restriction_is_applied" {
+  command = plan
+
+  variables {
+    geo_restriction = { type = "whitelist", locations = ["US", "CA"] }
+  }
+
+  assert {
+    condition     = one(one(aws_cloudfront_distribution.this.restrictions).geo_restriction).restriction_type == "whitelist"
+    error_message = "Restriction type should be passed through."
+  }
+  assert {
+    condition     = one(one(aws_cloudfront_distribution.this.restrictions).geo_restriction).locations == toset(["US", "CA"])
+    error_message = "Locations should be passed through."
+  }
+}
+
+run "existing_web_acl_is_attached" {
+  command = plan
+
+  variables {
+    web_acl_arn = "arn:aws:wafv2:us-east-1:111111111111:global/webacl/site-acl/a1b2c3d4-5678-90ab-cdef-111111111111"
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.this.web_acl_id == "arn:aws:wafv2:us-east-1:111111111111:global/webacl/site-acl/a1b2c3d4-5678-90ab-cdef-111111111111"
+    error_message = "The web ACL ARN should be attached to the distribution."
+  }
+}
+
+run "rejects_regional_web_acl" {
+  command = plan
+  variables {
+    web_acl_arn = "arn:aws:wafv2:eu-west-1:111111111111:regional/webacl/site-acl/a1b2c3d4-5678-90ab-cdef-111111111111"
+  }
+  expect_failures = [var.web_acl_arn]
+}
+
+run "rejects_unknown_geo_restriction_type" {
+  command = plan
+  variables {
+    geo_restriction = { type = "allow", locations = ["US"] }
+  }
+  expect_failures = [var.geo_restriction]
+}
+
+run "rejects_bad_country_codes" {
+  command = plan
+  variables {
+    geo_restriction = { type = "blacklist", locations = ["usa"] }
+  }
+  expect_failures = [var.geo_restriction]
+}
+
+run "rejects_empty_geo_locations" {
+  command = plan
+  variables {
+    geo_restriction = { type = "blacklist", locations = [] }
+  }
+  expect_failures = [var.geo_restriction]
+}
+
+# -----------------------------------------------------------------------------
 # Options
 # -----------------------------------------------------------------------------
 
