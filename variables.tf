@@ -9,6 +9,41 @@ variable "name" {
   }
 }
 
+variable "domain_names" {
+  description = "Custom hostnames for the site, e.g. [\"example.com\", \"www.example.com\"]. Lowercase, no scheme, path, port or wildcard. When empty, the site is served only at the CloudFront domain (dxxxx.cloudfront.net) with CloudFront's default certificate. Each must not already be an alias on another CloudFront distribution."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for h in var.domain_names :
+      length(h) <= 253 && can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$", h))
+    ])
+    error_message = "Each domain name must be a lowercase, fully qualified hostname with no scheme, path, port, trailing dot, or wildcard (e.g. \"www.example.com\")."
+  }
+
+  validation {
+    condition     = length(distinct(var.domain_names)) == length(var.domain_names)
+    error_message = "domain_names must not contain duplicates."
+  }
+
+  validation {
+    condition     = length(var.domain_names) <= 100
+    error_message = "domain_names can contain at most 100 hostnames (CloudFront's default alias quota)."
+  }
+}
+
+variable "acm_certificate_arn" {
+  description = "ARN of an existing ACM certificate in us-east-1 that covers every entry in domain_names. When null and domain_names is set, the module requests and validates a certificate itself. Requires domain_names."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.acm_certificate_arn == null || can(regex("^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]+$", var.acm_certificate_arn))
+    error_message = "acm_certificate_arn must be an ACM certificate ARN in us-east-1 (CloudFront only accepts certificates from that region)."
+  }
+}
+
 variable "index_document" {
   description = "Object served for \"/\" and, when rewrite_directory_index is true, for every path ending in \"/\"."
   type        = string

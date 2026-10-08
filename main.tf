@@ -1,6 +1,24 @@
 locals {
   use_index_function = var.rewrite_directory_index && !var.spa_mode
 
+  # Certificate modes, from the inputs:
+  #   no domain_names                    -> CloudFront default certificate
+  #   domain_names + acm_certificate_arn -> the caller's certificate
+  #   domain_names only                  -> a certificate created here
+  use_custom_domain  = length(var.domain_names) > 0
+  create_certificate = local.use_custom_domain && var.acm_certificate_arn == null
+  certificate_arn = (
+    local.create_certificate ? aws_acm_certificate_validation.this[0].certificate_arn :
+    local.use_custom_domain ? var.acm_certificate_arn :
+    null
+  )
+
+  # One validation record per hostname. Keyed on the input hostnames (known at
+  # plan time) rather than on the certificate's computed attributes.
+  validation_options = {
+    for dvo in flatten(aws_acm_certificate.this[*].domain_validation_options) : dvo.domain_name => dvo
+  }
+
   # AWS managed policy IDs are fixed and identical in every account, so they
   # are used directly rather than looked up (one fewer IAM permission and API
   # call). See "Use managed cache policies" in the CloudFront developer guide.
@@ -32,10 +50,22 @@ resource "aws_s3_bucket" "this" {
   force_destroy = var.force_destroy
   tags          = local.tags
 
+  # Checks that span several inputs live here: the bucket is always created,
+  # so they always run, and they fail the plan before anything is created.
   lifecycle {
     precondition {
       condition     = !(var.spa_mode && var.error_document != null)
       error_message = "spa_mode and error_document cannot both be set: in SPA mode every missing path serves index_document."
+    }
+
+    precondition {
+      condition     = var.acm_certificate_arn == null || local.use_custom_domain
+      error_message = "acm_certificate_arn requires domain_names: a certificate is only used for custom hostnames."
+    }
+
+    precondition {
+      condition     = !local.create_certificate || length(var.domain_names) <= 10
+      error_message = "The module can request a certificate for at most 10 domain_names (ACM's default per-certificate quota). Pass acm_certificate_arn to use a certificate you manage instead."
     }
   }
 }
@@ -148,6 +178,38 @@ resource "aws_s3_bucket_policy" "this" {
 }
 
 # -----------------------------------------------------------------------------
+# Certificate (only when domain_names is set and no certificate is passed in;
+# CloudFront only accepts certificates from us-east-1)
+# -----------------------------------------------------------------------------
+
+resource "aws_acm_certificate" "this" {
+  count = local.create_certificate ? 1 : 0
+
+  region = "us-east-1"
+
+  domain_name               = var.domain_names[0]
+  subject_alternative_names = slice(var.domain_names, 1, length(var.domain_names))
+  validation_method         = "DNS"
+  tags                      = local.tags
+
+  lifecycle {
+    # Replacing the certificate (e.g. adding a hostname) must not detach the
+    # live one from CloudFront before the new one is attached.
+    create_before_destroy = true
+  }
+}
+
+# Without Route 53 this waits until you have created the validation records.
+# See "Using another DNS provider" in the README.
+resource "aws_acm_certificate_validation" "this" {
+  count = local.create_certificate ? 1 : 0
+
+  region = "us-east-1"
+
+  certificate_arn = aws_acm_certificate.this[0].arn
+}
+
+# -----------------------------------------------------------------------------
 # CloudFront
 # -----------------------------------------------------------------------------
 
@@ -180,6 +242,7 @@ resource "aws_cloudfront_distribution" "this" {
   http_version        = "http2and3"
   comment             = "Static site ${var.name}"
   default_root_object = var.index_document
+  aliases             = var.domain_names
   price_class         = var.price_class
 
   origin {
@@ -226,7 +289,12 @@ resource "aws_cloudfront_distribution" "this" {
   }
 
   viewer_certificate {
-    cloudfront_default_certificate = true
+    cloudfront_default_certificate = !local.use_custom_domain
+    acm_certificate_arn            = local.certificate_arn
+    ssl_support_method             = local.use_custom_domain ? "sni-only" : null
+    # CloudFront ignores this for its default certificate and always reports
+    # TLSv1, so anything else would show a diff on every plan.
+    minimum_protocol_version = local.use_custom_domain ? "TLSv1.2_2021" : "TLSv1"
   }
 
   tags = local.tags

@@ -28,6 +28,39 @@ output "cloudfront_hosted_zone_id" {
   value       = aws_cloudfront_distribution.this.hosted_zone_id
 }
 
+output "website_url" {
+  description = "HTTPS URL of the site: the first entry in domain_names, or the CloudFront domain when there are none."
+  value       = "https://${local.use_custom_domain ? var.domain_names[0] : aws_cloudfront_distribution.this.domain_name}/"
+}
+
+output "acm_certificate_arn" {
+  description = "ARN of the certificate the distribution uses: the one passed in, the one the module created, or null when serving only the CloudFront domain."
+  value       = local.create_certificate ? aws_acm_certificate.this[0].arn : local.use_custom_domain ? var.acm_certificate_arn : null
+}
+
+output "certificate_validation_records" {
+  description = "DNS records that prove domain ownership to ACM, one per hostname. Empty unless the module creates the certificate. Without Route 53, create these at your DNS provider (phase 1 in the README)."
+  value = [
+    for h in var.domain_names : {
+      hostname = h
+      name     = local.validation_options[h].resource_record_name
+      type     = local.validation_options[h].resource_record_type
+      value    = local.validation_options[h].resource_record_value
+    } if local.create_certificate
+  ]
+}
+
+output "site_dns_records" {
+  description = "DNS records that send each hostname in domain_names to CloudFront. Without Route 53, create these at your DNS provider. A zone apex cannot be a CNAME: use your provider's ALIAS, ANAME, or CNAME-flattening record instead."
+  value = [
+    for h in var.domain_names : {
+      name  = h
+      type  = "CNAME"
+      value = aws_cloudfront_distribution.this.domain_name
+    }
+  ]
+}
+
 output "deploy_policy_json" {
   description = "Least-privilege IAM policy for a CI job that publishes the site: sync objects to the bucket (including deletes) and invalidate the distribution's cache. Attach it to your deploy role."
   value = jsonencode({

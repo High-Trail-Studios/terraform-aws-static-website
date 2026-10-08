@@ -10,6 +10,26 @@ mock_provider "aws" {
     }
   }
 
+  mock_resource "aws_acm_certificate" {
+    defaults = {
+      arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+      domain_validation_options = [
+        {
+          domain_name           = "example.com"
+          resource_record_name  = "_a1.example.com."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_b1.acm-validations.aws."
+        },
+        {
+          domain_name           = "www.example.com"
+          resource_record_name  = "_a2.www.example.com."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_b2.acm-validations.aws."
+        },
+      ]
+    }
+  }
+
   mock_resource "aws_cloudfront_function" {
     defaults = {
       arn = "arn:aws:cloudfront::000000000000:function/test"
@@ -125,6 +145,147 @@ run "distribution_uses_oac_and_cheap_secure_defaults" {
     condition     = length(aws_cloudfront_distribution.this.custom_error_response) == 0
     error_message = "No error mapping without error_document or spa_mode."
   }
+}
+
+run "default_domain_needs_no_certificate" {
+  assert {
+    condition     = length(aws_acm_certificate.this) == 0 && length(aws_acm_certificate_validation.this) == 0
+    error_message = "No certificate should be requested without domain_names."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.viewer_certificate).cloudfront_default_certificate
+    error_message = "The CloudFront default certificate should be used."
+  }
+  assert {
+    condition     = length(aws_cloudfront_distribution.this.aliases) == 0
+    error_message = "No aliases without domain_names."
+  }
+  assert {
+    condition     = output.website_url == "https://d111111abcdef8.cloudfront.net/" && output.acm_certificate_arn == null
+    error_message = "website_url should be the CloudFront domain."
+  }
+  assert {
+    condition     = output.certificate_validation_records == [] && output.site_dns_records == []
+    error_message = "No DNS records are needed without domain_names."
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Certificate modes
+# -----------------------------------------------------------------------------
+
+run "module_creates_certificate_for_domain_names" {
+  variables {
+    domain_names = ["example.com", "www.example.com"]
+  }
+
+  assert {
+    condition     = aws_acm_certificate.this[0].region == "us-east-1" && aws_acm_certificate_validation.this[0].region == "us-east-1"
+    error_message = "CloudFront requires the certificate in us-east-1."
+  }
+  assert {
+    condition     = aws_acm_certificate.this[0].domain_name == "example.com" && toset(aws_acm_certificate.this[0].subject_alternative_names) == toset(["www.example.com"])
+    error_message = "First hostname is the primary name; the rest are SANs."
+  }
+  assert {
+    condition     = aws_acm_certificate.this[0].validation_method == "DNS"
+    error_message = "Validation must be DNS so it can be automated."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.viewer_certificate).acm_certificate_arn == aws_acm_certificate_validation.this[0].certificate_arn
+    error_message = "The distribution must use the validated certificate, so it waits for issuance."
+  }
+  assert {
+    condition = (
+      one(aws_cloudfront_distribution.this.viewer_certificate).ssl_support_method == "sni-only" &&
+      one(aws_cloudfront_distribution.this.viewer_certificate).minimum_protocol_version == "TLSv1.2_2021" &&
+      !one(aws_cloudfront_distribution.this.viewer_certificate).cloudfront_default_certificate
+    )
+    error_message = "Custom domains use SNI (dedicated IP costs $600/month) and TLS 1.2+."
+  }
+  assert {
+    condition     = toset(aws_cloudfront_distribution.this.aliases) == toset(["example.com", "www.example.com"])
+    error_message = "Every domain name should be an alias."
+  }
+  assert {
+    condition     = output.website_url == "https://example.com/"
+    error_message = "website_url should use the first domain name."
+  }
+  assert {
+    condition = output.certificate_validation_records == [
+      { hostname = "example.com", name = "_a1.example.com.", type = "CNAME", value = "_b1.acm-validations.aws." },
+      { hostname = "www.example.com", name = "_a2.www.example.com.", type = "CNAME", value = "_b2.acm-validations.aws." },
+    ]
+    error_message = "certificate_validation_records should list one record per hostname, in input order."
+  }
+  assert {
+    condition = output.site_dns_records == [
+      { name = "example.com", type = "CNAME", value = "d111111abcdef8.cloudfront.net" },
+      { name = "www.example.com", type = "CNAME", value = "d111111abcdef8.cloudfront.net" },
+    ]
+    error_message = "site_dns_records should point every hostname at the distribution."
+  }
+}
+
+run "existing_certificate_is_used_as_is" {
+  variables {
+    domain_names        = ["example.com"]
+    acm_certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-1111-1111-111111111111"
+  }
+
+  assert {
+    condition     = length(aws_acm_certificate.this) == 0 && length(aws_acm_certificate_validation.this) == 0
+    error_message = "No certificate should be requested when one is passed in."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.viewer_certificate).acm_certificate_arn == "arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-1111-1111-111111111111"
+    error_message = "The passed-in certificate should be attached."
+  }
+  assert {
+    condition     = output.acm_certificate_arn == "arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-1111-1111-111111111111" && output.certificate_validation_records == []
+    error_message = "Outputs should reflect the passed-in certificate."
+  }
+}
+
+run "rejects_certificate_without_domain_names" {
+  command = plan
+  variables {
+    acm_certificate_arn = "arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-1111-1111-111111111111"
+  }
+  expect_failures = [aws_s3_bucket.this]
+}
+
+run "rejects_certificate_outside_us_east_1" {
+  command = plan
+  variables {
+    domain_names        = ["example.com"]
+    acm_certificate_arn = "arn:aws:acm:eu-west-1:111111111111:certificate/11111111-1111-1111-1111-111111111111"
+  }
+  expect_failures = [var.acm_certificate_arn]
+}
+
+run "rejects_wildcard_domain" {
+  command = plan
+  variables {
+    domain_names = ["*.example.com"]
+  }
+  expect_failures = [var.domain_names]
+}
+
+run "rejects_uppercase_or_trailing_dot_domain" {
+  command = plan
+  variables {
+    domain_names = ["Example.com", "www.example.com."]
+  }
+  expect_failures = [var.domain_names]
+}
+
+run "rejects_duplicate_domains" {
+  command = plan
+  variables {
+    domain_names = ["example.com", "example.com"]
+  }
+  expect_failures = [var.domain_names]
 }
 
 # -----------------------------------------------------------------------------
