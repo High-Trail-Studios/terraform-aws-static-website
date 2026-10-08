@@ -1,0 +1,303 @@
+# Unit tests. These use a mock AWS provider, so they need no credentials and
+# create nothing. Run with `terraform test` (or `tofu test`).
+
+mock_provider "aws" {
+  mock_resource "aws_s3_bucket" {
+    defaults = {
+      id                          = "static-site-20261007000000000000000001"
+      arn                         = "arn:aws:s3:::static-site-20261007000000000000000001"
+      bucket_regional_domain_name = "static-site-20261007000000000000000001.s3.us-east-1.amazonaws.com"
+    }
+  }
+
+  mock_resource "aws_cloudfront_function" {
+    defaults = {
+      arn = "arn:aws:cloudfront::000000000000:function/test"
+    }
+  }
+
+  mock_resource "aws_cloudfront_distribution" {
+    defaults = {
+      arn            = "arn:aws:cloudfront::000000000000:distribution/E000000000TEST"
+      domain_name    = "d111111abcdef8.cloudfront.net"
+      hosted_zone_id = "Z2FDTNDATAQYW2"
+    }
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Defaults: bucket + distribution only
+# -----------------------------------------------------------------------------
+
+run "bucket_is_private_and_encrypted" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.this.block_public_acls &&
+      aws_s3_bucket_public_access_block.this.block_public_policy &&
+      aws_s3_bucket_public_access_block.this.ignore_public_acls &&
+      aws_s3_bucket_public_access_block.this.restrict_public_buckets
+    )
+    error_message = "All four public access block settings must be on."
+  }
+  assert {
+    condition     = one(aws_s3_bucket_ownership_controls.this.rule).object_ownership == "BucketOwnerEnforced"
+    error_message = "ACLs should be disabled (BucketOwnerEnforced)."
+  }
+  assert {
+    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
+    error_message = "Default encryption should be SSE-S3."
+  }
+  assert {
+    condition     = aws_s3_bucket.this.bucket_prefix == "static-site-"
+    error_message = "Bucket should be named from var.name with a generated suffix."
+  }
+}
+
+run "bucket_is_not_force_destroyed_or_versioned_by_default" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket.this.force_destroy == false
+    error_message = "destroy must not delete site content unless asked."
+  }
+  assert {
+    condition     = length(aws_s3_bucket_versioning.this) == 0
+    error_message = "Versioning should be off by default (old versions accrue storage cost)."
+  }
+  assert {
+    condition     = [for r in aws_s3_bucket_lifecycle_configuration.this.rule : r.id] == ["abort-incomplete-multipart-uploads"]
+    error_message = "Only the multipart cleanup rule should exist without versioning."
+  }
+}
+
+run "bucket_policy_allows_only_this_distribution" {
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.this.policy).Statement[0] == {
+      Sid       = "AllowCloudFrontRead"
+      Effect    = "Allow"
+      Principal = { Service = "cloudfront.amazonaws.com" }
+      Action    = "s3:GetObject"
+      Resource  = "arn:aws:s3:::static-site-20261007000000000000000001/*"
+      Condition = { StringEquals = { "AWS:SourceArn" = "arn:aws:cloudfront::000000000000:distribution/E000000000TEST" } }
+    }
+    error_message = "Only GetObject, only from this distribution (no ListBucket, no public read)."
+  }
+  assert {
+    condition     = jsondecode(aws_s3_bucket_policy.this.policy).Statement[1].Sid == "DenyInsecureTransport"
+    error_message = "Non-TLS requests to the bucket should be denied."
+  }
+}
+
+run "distribution_uses_oac_and_cheap_secure_defaults" {
+  command = plan
+
+  assert {
+    condition     = aws_cloudfront_origin_access_control.this.signing_behavior == "always" && aws_cloudfront_origin_access_control.this.origin_access_control_origin_type == "s3"
+    error_message = "Origin access should use OAC, signing every request."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.origin).domain_name == "static-site-20261007000000000000000001.s3.us-east-1.amazonaws.com"
+    error_message = "Origin should be the bucket's REST endpoint, not a website endpoint."
+  }
+  assert {
+    condition     = aws_cloudfront_distribution.this.price_class == "PriceClass_100"
+    error_message = "Use the cheapest price class by default."
+  }
+  assert {
+    condition     = aws_cloudfront_distribution.this.default_root_object == "index.html"
+    error_message = "Root should serve index.html."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.default_cache_behavior).viewer_protocol_policy == "redirect-to-https"
+    error_message = "HTTP should redirect to HTTPS."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.default_cache_behavior).response_headers_policy_id == "67f7725c-6f97-4210-82d7-5512b31e9d03"
+    error_message = "Managed security headers policy should be attached by default."
+  }
+  assert {
+    condition     = length(aws_cloudfront_distribution.this.logging_config) == 0
+    error_message = "Access logging should be off (it accrues S3 cost)."
+  }
+  assert {
+    condition     = length(aws_cloudfront_distribution.this.custom_error_response) == 0
+    error_message = "No error mapping without error_document or spa_mode."
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Directory index function
+# -----------------------------------------------------------------------------
+
+run "directory_index_function_on_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_cloudfront_function.directory_index) == 1 && aws_cloudfront_function.directory_index[0].runtime == "cloudfront-js-2.0"
+    error_message = "The directory-index function should be created by default."
+  }
+  assert {
+    condition     = strcontains(aws_cloudfront_function.directory_index[0].code, "var INDEX_DOCUMENT = \"index.html\";")
+    error_message = "Rendered code should embed the index document."
+  }
+  assert {
+    condition     = one(one(aws_cloudfront_distribution.this.default_cache_behavior).function_association).event_type == "viewer-request"
+    error_message = "Function must run on viewer-request."
+  }
+}
+
+run "directory_index_function_can_be_disabled" {
+  command = plan
+
+  variables {
+    rewrite_directory_index = false
+  }
+
+  assert {
+    condition     = length(aws_cloudfront_function.directory_index) == 0
+    error_message = "No function when rewrite_directory_index is false."
+  }
+  assert {
+    condition     = length(one(aws_cloudfront_distribution.this.default_cache_behavior).function_association) == 0
+    error_message = "No function association when disabled."
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Error handling
+# -----------------------------------------------------------------------------
+
+run "error_document_maps_403_and_404" {
+  command = plan
+
+  variables {
+    error_document = "404.html"
+  }
+
+  assert {
+    condition = toset([for e in aws_cloudfront_distribution.this.custom_error_response : "${e.error_code}:${e.response_code}:${e.response_page_path}"]) == toset([
+      "403:404:/404.html", "404:404:/404.html",
+    ])
+    error_message = "Both 403 (S3's missing-object code) and 404 should serve the error page as a 404."
+  }
+}
+
+run "spa_mode_serves_index_and_skips_function" {
+  command = plan
+
+  variables {
+    spa_mode = true
+  }
+
+  assert {
+    condition = toset([for e in aws_cloudfront_distribution.this.custom_error_response : "${e.error_code}:${e.response_code}:${e.response_page_path}"]) == toset([
+      "403:200:/index.html", "404:200:/index.html",
+    ])
+    error_message = "SPA mode should serve the index with 200 for missing paths."
+  }
+  assert {
+    condition     = length(aws_cloudfront_function.directory_index) == 0
+    error_message = "SPA mode must not redirect /route to /route/."
+  }
+}
+
+run "rejects_spa_mode_with_error_document" {
+  command = plan
+
+  variables {
+    spa_mode       = true
+    error_document = "404.html"
+  }
+
+  expect_failures = [aws_s3_bucket.this]
+}
+
+# -----------------------------------------------------------------------------
+# Options
+# -----------------------------------------------------------------------------
+
+run "versioning_expires_old_versions" {
+  command = plan
+
+  variables {
+    versioning                         = true
+    noncurrent_version_expiration_days = 14
+  }
+
+  assert {
+    condition     = one(aws_s3_bucket_versioning.this[0].versioning_configuration).status == "Enabled"
+    error_message = "Versioning should be enabled."
+  }
+  assert {
+    condition = one([
+      for r in aws_s3_bucket_lifecycle_configuration.this.rule : one(r.noncurrent_version_expiration).noncurrent_days
+      if r.id == "expire-noncurrent-versions"
+    ]) == 14
+    error_message = "Old versions should expire after noncurrent_version_expiration_days."
+  }
+}
+
+run "custom_response_headers_policy_replaces_managed_one" {
+  command = plan
+
+  variables {
+    response_headers_policy_id = "custom-policy-id"
+  }
+
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.default_cache_behavior).response_headers_policy_id == "custom-policy-id"
+    error_message = "Custom response headers policy should be attached."
+  }
+}
+
+run "tags_merge_with_module_tags" {
+  command = plan
+
+  variables {
+    name = "docs"
+    tags = { Team = "web" }
+  }
+
+  assert {
+    condition     = aws_cloudfront_distribution.this.tags == tomap({ Team = "web", "staticsite:name" = "docs", ManagedBy = "terraform-aws-static-website" })
+    error_message = "Caller tags should merge with module tags."
+  }
+}
+
+# -----------------------------------------------------------------------------
+# Input validation
+# -----------------------------------------------------------------------------
+
+run "rejects_invalid_name" {
+  command = plan
+  variables {
+    name = "My_Site"
+  }
+  expect_failures = [var.name]
+}
+
+run "rejects_index_document_with_slash" {
+  command = plan
+  variables {
+    index_document = "docs/index.html"
+  }
+  expect_failures = [var.index_document]
+}
+
+run "rejects_error_document_with_leading_slash" {
+  command = plan
+  variables {
+    error_document = "/404.html"
+  }
+  expect_failures = [var.error_document]
+}
+
+run "rejects_unknown_price_class" {
+  command = plan
+  variables {
+    price_class = "PriceClass_50"
+  }
+  expect_failures = [var.price_class]
+}

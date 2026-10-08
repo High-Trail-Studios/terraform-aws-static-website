@@ -1,0 +1,90 @@
+variable "name" {
+  description = "Short name for the site, used as the S3 bucket prefix and in resource names. Lowercase letters, digits and hyphens, at most 30 characters. The bucket gets a unique suffix, so the name doesn't need to be globally unique."
+  type        = string
+  default     = "static-site"
+
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$", var.name))
+    error_message = "name must be 1-30 lowercase letters, digits or hyphens, and must start and end with a letter or digit."
+  }
+}
+
+variable "index_document" {
+  description = "Object served for \"/\" and, when rewrite_directory_index is true, for every path ending in \"/\"."
+  type        = string
+  default     = "index.html"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]+$", var.index_document))
+    error_message = "index_document must be a plain file name such as \"index.html\", with no slashes."
+  }
+}
+
+variable "rewrite_directory_index" {
+  description = "Serve <path>/index_document for requests ending in \"/\", and redirect extensionless paths (\"/about\") to \"/about/\". Without this, only \"/\" gets an index page, because a private S3 origin has no directory indexes. Uses a CloudFront Function (~$0.10 per 1M requests). Ignored when spa_mode is true."
+  type        = bool
+  default     = true
+}
+
+variable "error_document" {
+  description = "Object to serve, with status 404, when a requested object doesn't exist, e.g. \"404.html\". When null, viewers get CloudFront's default error. Cannot be combined with spa_mode."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.error_document == null || can(regex("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$", var.error_document))
+    error_message = "error_document must be an object key such as \"404.html\" or \"errors/404.html\", with no leading slash."
+  }
+}
+
+variable "spa_mode" {
+  description = "Single-page application mode: serve index_document with status 200 for any path that doesn't exist, so a client-side router can handle it. Disables the directory-index function. Cannot be combined with error_document."
+  type        = bool
+  default     = false
+}
+
+variable "price_class" {
+  description = "CloudFront price class. PriceClass_100 (North America and Europe edges) is the cheapest; viewers elsewhere are still served, from a more distant edge. Widen it only if those viewers' latency matters to you."
+  type        = string
+  default     = "PriceClass_100"
+
+  validation {
+    condition     = contains(["PriceClass_100", "PriceClass_200", "PriceClass_All"], var.price_class)
+    error_message = "price_class must be PriceClass_100, PriceClass_200 or PriceClass_All."
+  }
+}
+
+variable "response_headers_policy_id" {
+  description = "ID of a CloudFront response headers policy, for example one with your own Content-Security-Policy. When null, the AWS managed SecurityHeadersPolicy is used (HSTS, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, X-XSS-Protection)."
+  type        = string
+  default     = null
+}
+
+variable "versioning" {
+  description = "Enable S3 versioning, so an overwritten or deleted object can be recovered. Old versions are billed as storage until they expire after noncurrent_version_expiration_days. Off by default because site content is normally rebuilt from source."
+  type        = bool
+  default     = false
+}
+
+variable "noncurrent_version_expiration_days" {
+  description = "When versioning is true, delete old object versions this many days after they are replaced."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.noncurrent_version_expiration_days >= 1 && floor(var.noncurrent_version_expiration_days) == var.noncurrent_version_expiration_days
+    error_message = "noncurrent_version_expiration_days must be a whole number of at least 1."
+  }
+}
+
+variable "force_destroy" {
+  description = "Allow `destroy` to delete the bucket even when it still holds objects, deleting all site content (and every version). When false, `destroy` fails on a non-empty bucket, so content is never deleted without you choosing to."
+  type        = bool
+  default     = false
+}
+
+variable "tags" {
+  description = "Tags to add to every taggable resource, merged with the module's identifying tags."
+  type        = map(string)
+  default     = {}
+}

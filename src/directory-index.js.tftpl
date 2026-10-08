@@ -1,0 +1,56 @@
+// CloudFront Function (cloudfront-js-2.0), viewer-request event.
+// Rendered by Terraform's templatefile(); do not edit the deployed copy.
+//
+// A private S3 origin has no directory indexes: "/about/" is looked up as the
+// key "about/", which doesn't exist. This maps directory paths to their index
+// object, the way an S3 website endpoint or a web server would.
+//
+//   /about/       -> /about/index.html   (rewritten; the URL is unchanged)
+//   /about        -> 301 to /about/      (so relative links resolve)
+//   /style.css    -> unchanged
+//   /v1.2/notes   -> 301 to /v1.2/notes/ (only the last segment is checked)
+
+var INDEX_DOCUMENT = ${index_json};
+
+// CloudFront passes query string values through still URL-encoded, so they
+// are joined back together as-is rather than re-encoded.
+function serializeQuery(querystring) {
+  var parts = [];
+  Object.keys(querystring).forEach(function (key) {
+    var param = querystring[key];
+    var values = param.multiValue ? param.multiValue : [param];
+    values.forEach(function (v) {
+      parts.push(v.value === "" ? key : key + "=" + v.value);
+    });
+  });
+  return parts.join("&");
+}
+
+function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+
+  if (uri.charAt(uri.length - 1) === "/") {
+    request.uri = uri + INDEX_DOCUMENT;
+    return request;
+  }
+
+  var lastSegment = uri.substring(uri.lastIndexOf("/") + 1);
+  if (lastSegment.indexOf(".") === -1) {
+    var location = uri + "/";
+    var query = serializeQuery(request.querystring || {});
+    if (query) {
+      location += "?" + query;
+    }
+    // A relative Location keeps the viewer on whichever hostname it used.
+    return {
+      statusCode: 301,
+      statusDescription: "Moved Permanently",
+      headers: {
+        location: { value: location }
+      }
+    };
+  }
+
+  return request;
+}
