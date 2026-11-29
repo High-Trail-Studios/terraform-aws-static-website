@@ -30,6 +30,10 @@ locals {
   managed_caching_optimized_id = "658327ea-f89d-4fab-a63d-7e88639e58f6" # Managed-CachingOptimized
   managed_security_headers_id  = "67f7725c-6f97-4210-82d7-5512b31e9d03" # Managed-SecurityHeadersPolicy
 
+  # A module-created headers policy replaces the managed one only when the
+  # caller asks for a CSP and doesn't bring a policy of their own.
+  create_headers_policy = var.content_security_policy != null && var.response_headers_policy_id == null
+
   tags = merge(var.tags, {
     "staticsite:name" = var.name
     "ManagedBy"       = "terraform-aws-static-website"
@@ -58,6 +62,11 @@ resource "aws_s3_bucket" "this" {
   # Checks that span several inputs live here: the bucket is always created,
   # so they always run, and they fail the plan before anything is created.
   lifecycle {
+    precondition {
+      condition     = !(var.content_security_policy != null && var.response_headers_policy_id != null)
+      error_message = "content_security_policy and response_headers_policy_id cannot both be set: put the CSP in your own policy, or let the module create one."
+    }
+
     precondition {
       condition     = !(var.spa_mode && var.error_document != null)
       error_message = "spa_mode and error_document cannot both be set: in SPA mode every missing path serves index_document."
@@ -275,6 +284,46 @@ resource "aws_cloudfront_function" "directory_index" {
   })
 }
 
+# Only when content_security_policy is set. The other headers match the AWS
+# managed SecurityHeadersPolicy, except X-Frame-Options (DENY rather than
+# SAMEORIGIN) and no X-XSS-Protection, which current browsers ignore.
+resource "aws_cloudfront_response_headers_policy" "this" {
+  count = local.create_headers_policy ? 1 : 0
+
+  # Same name as the bucket: unique in the account, and within the policy
+  # name rule ([a-zA-Z0-9-_], at most 128).
+  name    = aws_s3_bucket.this.id
+  comment = "Security headers and CSP for ${var.name}"
+
+  security_headers_config {
+    content_security_policy {
+      content_security_policy = var.content_security_policy
+      override                = true
+    }
+
+    strict_transport_security {
+      access_control_max_age_sec = 31536000
+      include_subdomains         = false
+      preload                    = false
+      override                   = true
+    }
+
+    content_type_options {
+      override = true
+    }
+
+    frame_options {
+      frame_option = "DENY"
+      override     = true
+    }
+
+    referrer_policy {
+      referrer_policy = "strict-origin-when-cross-origin"
+      override        = true
+    }
+  }
+}
+
 resource "aws_cloudfront_distribution" "this" {
   enabled             = true
   is_ipv6_enabled     = true
@@ -298,7 +347,11 @@ resource "aws_cloudfront_distribution" "this" {
     compress               = true
     cache_policy_id        = local.managed_caching_optimized_id
 
-    response_headers_policy_id = coalesce(var.response_headers_policy_id, local.managed_security_headers_id)
+    response_headers_policy_id = (
+      var.response_headers_policy_id != null ? var.response_headers_policy_id :
+      local.create_headers_policy ? aws_cloudfront_response_headers_policy.this[0].id :
+      local.managed_security_headers_id
+    )
 
     dynamic "function_association" {
       for_each = aws_cloudfront_function.directory_index

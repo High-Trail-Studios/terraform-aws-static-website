@@ -164,7 +164,9 @@ and invalidate only the HTML.
 
 **CI permissions.** The `deploy_policy_json` output is a least-privilege IAM
 policy for a publishing job: list the bucket, put and delete objects, and
-create invalidations on this distribution only. Attach it to your CI role
+create invalidations on this distribution and wait for them to finish
+(`s3:ListBucket`, `s3:PutObject`, `s3:DeleteObject`,
+`cloudfront:CreateInvalidation`, `cloudfront:GetInvalidation`, nothing else). Attach it to your CI role
 (for example one assumed via GitHub OIDC), so you don't need long-lived keys.
 
 ```hcl
@@ -251,6 +253,7 @@ interacts with a distribution you manage in Terraform.
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_acm_certificate_arn"></a> [acm\_certificate\_arn](#input\_acm\_certificate\_arn) | ARN of an existing ACM certificate in us-east-1 that covers every entry in domain\_names. When null and domain\_names is set, the module requests and validates a certificate itself. Requires domain\_names. | `string` | `null` | no |
+| <a name="input_content_security_policy"></a> [content\_security\_policy](#input\_content\_security\_policy) | Content-Security-Policy header value, e.g. "default-src 'self'". When set, the module creates a response headers policy that sends it along with Strict-Transport-Security (max-age one year), X-Content-Type-Options: nosniff, X-Frame-Options: DENY and Referrer-Policy: strict-origin-when-cross-origin, in place of the AWS managed SecurityHeadersPolicy. When null, no CSP is sent. Cannot be combined with response\_headers\_policy\_id. | `string` | `null` | no |
 | <a name="input_domain_names"></a> [domain\_names](#input\_domain\_names) | Custom hostnames for the site, e.g. ["example.com", "www.example.com"]. Lowercase, no scheme, path, port or wildcard. When empty, the site is served only at the CloudFront domain (dxxxx.cloudfront.net) with CloudFront's default certificate. Each must not already be an alias on another CloudFront distribution. | `list(string)` | `[]` | no |
 | <a name="input_error_document"></a> [error\_document](#input\_error\_document) | Object to serve, with status 404, when a requested object doesn't exist, e.g. "404.html". When null, viewers get CloudFront's default error. Cannot be combined with spa\_mode. | `string` | `null` | no |
 | <a name="input_force_destroy"></a> [force\_destroy](#input\_force\_destroy) | Allow `destroy` to delete the bucket even when it still holds objects, deleting all site content (and every version). When false, `destroy` fails on a non-empty bucket, so content is never deleted without you choosing to. | `bool` | `false` | no |
@@ -259,7 +262,7 @@ interacts with a distribution you manage in Terraform.
 | <a name="input_name"></a> [name](#input\_name) | Short name for the site, used as the S3 bucket prefix and in resource names. Lowercase letters, digits and hyphens, at most 30 characters. The bucket gets a unique suffix, so the name doesn't need to be globally unique. | `string` | `"static-site"` | no |
 | <a name="input_noncurrent_version_expiration_days"></a> [noncurrent\_version\_expiration\_days](#input\_noncurrent\_version\_expiration\_days) | When versioning is true, delete old object versions this many days after they are replaced. | `number` | `30` | no |
 | <a name="input_price_class"></a> [price\_class](#input\_price\_class) | CloudFront price class. PriceClass\_100 (North America and Europe edges) is the cheapest; viewers elsewhere are still served, from a more distant edge. Widen it only if those viewers' latency matters to you. | `string` | `"PriceClass_100"` | no |
-| <a name="input_response_headers_policy_id"></a> [response\_headers\_policy\_id](#input\_response\_headers\_policy\_id) | ID of a CloudFront response headers policy, for example one with your own Content-Security-Policy. When null, the AWS managed SecurityHeadersPolicy is used (HSTS, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, X-XSS-Protection). | `string` | `null` | no |
+| <a name="input_response_headers_policy_id"></a> [response\_headers\_policy\_id](#input\_response\_headers\_policy\_id) | ID of a CloudFront response headers policy you manage yourself. When null, the module creates its own policy if content\_security\_policy is set, and otherwise uses the AWS managed SecurityHeadersPolicy (HSTS, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, X-XSS-Protection). Cannot be combined with content\_security\_policy. | `string` | `null` | no |
 | <a name="input_rewrite_directory_index"></a> [rewrite\_directory\_index](#input\_rewrite\_directory\_index) | Serve <path>/index\_document for requests ending in "/", and redirect extensionless paths ("/about") to "/about/". Without this, only "/" gets an index page, because a private S3 origin has no directory indexes. Uses a CloudFront Function (~$0.10 per 1M requests). Ignored when spa\_mode is true. | `bool` | `true` | no |
 | <a name="input_route53_zone_name"></a> [route53\_zone\_name](#input\_route53\_zone\_name) | Public Route 53 hosted zone that contains every entry in domain\_names. When set, the module creates the A/AAAA alias records and, if it creates the certificate, the validation records. When null, those records are returned as outputs for you to create at your DNS provider. Requires domain\_names. | `string` | `null` | no |
 | <a name="input_spa_mode"></a> [spa\_mode](#input\_spa\_mode) | Single-page application mode: serve index\_document with status 200 for any path that doesn't exist, so a client-side router can handle it. Disables the directory-index function. Cannot be combined with error\_document. | `bool` | `false` | no |
@@ -277,7 +280,7 @@ interacts with a distribution you manage in Terraform.
 | <a name="output_cloudfront_distribution_id"></a> [cloudfront\_distribution\_id](#output\_cloudfront\_distribution\_id) | ID of the CloudFront distribution, for cache invalidations: `aws cloudfront create-invalidation --distribution-id <id> --paths '/*'`. |
 | <a name="output_cloudfront_domain_name"></a> [cloudfront\_domain\_name](#output\_cloudfront\_domain\_name) | CloudFront domain name (dxxxx.cloudfront.net). The site is reachable here even without a custom domain. |
 | <a name="output_cloudfront_hosted_zone_id"></a> [cloudfront\_hosted\_zone\_id](#output\_cloudfront\_hosted\_zone\_id) | Route 53 hosted zone ID for CloudFront alias records (the same for every distribution). |
-| <a name="output_deploy_policy_json"></a> [deploy\_policy\_json](#output\_deploy\_policy\_json) | Least-privilege IAM policy for a CI job that publishes the site: sync objects to the bucket (including deletes) and invalidate the distribution's cache. Attach it to your deploy role. |
+| <a name="output_deploy_policy_json"></a> [deploy\_policy\_json](#output\_deploy\_policy\_json) | Least-privilege IAM policy for a CI job that publishes the site: sync objects to the bucket (including deletes), invalidate the distribution's cache and wait for the invalidation to finish. Attach it to your deploy role. |
 | <a name="output_dns_managed_by_module"></a> [dns\_managed\_by\_module](#output\_dns\_managed\_by\_module) | True when the module created the DNS records in Route 53; false when you must create site\_dns\_records (and certificate\_validation\_records) yourself. |
 | <a name="output_s3_bucket_arn"></a> [s3\_bucket\_arn](#output\_s3\_bucket\_arn) | ARN of the S3 content bucket. |
 | <a name="output_s3_bucket_name"></a> [s3\_bucket\_name](#output\_s3\_bucket\_name) | Name of the S3 bucket to upload site content to, e.g. `aws s3 sync ./public s3://<name> --delete`. |
@@ -299,9 +302,14 @@ interacts with a distribution you manage in Terraform.
 - **`aws_cloudfront_function`** (`cloudfront-js-2.0`, viewer-request) does
   the directory-index rewrite. It isn't created in SPA mode or when
   `rewrite_directory_index = false`.
+- **`aws_cloudfront_response_headers_policy`** (only when you set
+  `content_security_policy`) sends your CSP plus the security headers
+  described under [Security](#security).
 - **`aws_cloudfront_distribution`** uses the managed `CachingOptimized` cache
-  policy and the managed `SecurityHeadersPolicy` response headers policy
-  (HSTS, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`), with
+  policy and, unless you set `content_security_policy` or
+  `response_headers_policy_id`, the managed `SecurityHeadersPolicy` response
+  headers policy (HSTS, `X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy`), with
   compression, HTTP/2 and HTTP/3, IPv6, and HTTP redirected to HTTPS. Only GET
   and HEAD are allowed.
 - **`aws_acm_certificate`** (only when you set `domain_names` without
@@ -335,6 +343,7 @@ for storage and traffic.
 | CloudFront Function | $0.10 per 1M invocations | Always-free tier: 2M/month |
 | Invalidations | First 1,000 paths/month free, then $0.005 per path | `/*` is one path |
 | ACM public certificate | Free | |
+| Response headers policy | Free | |
 | Route 53 alias queries to CloudFront | Free | |
 | Route 53 hosted zone | $0.50/month | Only if you create one; this module never does |
 
@@ -391,10 +400,25 @@ Choices made to keep costs down:
   On the default `*.cloudfront.net` domain, CloudFront itself sets the
   minimum and still accepts TLS 1.0. Use a custom domain if that matters to
   you.
-- **Response headers.** HSTS and related headers come from the managed
-  `SecurityHeadersPolicy`. It sets no `Content-Security-Policy`, because a
-  useful CSP depends on your site. Create your own response headers policy
-  and pass `response_headers_policy_id`.
+- **Response headers.** By default, HSTS and related headers come from the
+  managed `SecurityHeadersPolicy`, which sets no `Content-Security-Policy`,
+  because a useful CSP depends on your site. Set `content_security_policy`
+  and the module creates a policy instead that sends:
+
+  | Header | Value |
+  |---|---|
+  | `Content-Security-Policy` | your value, as given |
+  | `Strict-Transport-Security` | `max-age=31536000` (no `includeSubDomains`, no `preload`) |
+  | `X-Content-Type-Options` | `nosniff` |
+  | `X-Frame-Options` | `DENY` |
+  | `Referrer-Policy` | `strict-origin-when-cross-origin` |
+
+  These override any value the object itself carries. The module doesn't
+  check your CSP's syntax: a mistake shows up as blocked styles, fonts or
+  images in the browser console, so load the site and check after changing
+  it. For other headers (a different HSTS age, `Permissions-Policy`, CORS),
+  create your own response headers policy and pass
+  `response_headers_policy_id` instead.
 - **Overwrites and deletion.** Alias records use `allow_overwrite = false`,
   so the module never takes over an existing record without telling you.
   `force_destroy` is false, so `destroy` never deletes site content unless
