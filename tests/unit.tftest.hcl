@@ -36,6 +36,12 @@ mock_provider "aws" {
     }
   }
 
+  mock_resource "aws_cloudfront_response_headers_policy" {
+    defaults = {
+      id = "00000000-0000-0000-0000-00000000c5f0"
+    }
+  }
+
   mock_resource "aws_cloudfront_function" {
     defaults = {
       arn = "arn:aws:cloudfront::000000000000:function/test"
@@ -613,6 +619,93 @@ run "custom_response_headers_policy_replaces_managed_one" {
   assert {
     condition     = one(aws_cloudfront_distribution.this.default_cache_behavior).response_headers_policy_id == "custom-policy-id"
     error_message = "Custom response headers policy should be attached."
+  }
+}
+
+run "managed_security_headers_policy_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_cloudfront_response_headers_policy.this) == 0
+    error_message = "No custom headers policy should be created without content_security_policy."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.default_cache_behavior).response_headers_policy_id == "67f7725c-6f97-4210-82d7-5512b31e9d03"
+    error_message = "The AWS managed SecurityHeadersPolicy should be attached by default."
+  }
+}
+
+run "content_security_policy_creates_headers_policy" {
+  command = plan
+
+  variables {
+    content_security_policy = "default-src 'none'; style-src 'self'"
+  }
+
+  assert {
+    condition     = one(one(aws_cloudfront_response_headers_policy.this[0].security_headers_config).content_security_policy).content_security_policy == "default-src 'none'; style-src 'self'"
+    error_message = "The CSP should be sent as given."
+  }
+  assert {
+    condition     = one(one(aws_cloudfront_response_headers_policy.this[0].security_headers_config).strict_transport_security).access_control_max_age_sec == 31536000
+    error_message = "HSTS should be sent with a one-year max-age."
+  }
+  assert {
+    condition     = one(one(aws_cloudfront_response_headers_policy.this[0].security_headers_config).frame_options).frame_option == "DENY"
+    error_message = "X-Frame-Options should be DENY."
+  }
+  assert {
+    condition     = one(one(aws_cloudfront_response_headers_policy.this[0].security_headers_config).referrer_policy).referrer_policy == "strict-origin-when-cross-origin"
+    error_message = "Referrer-Policy should be strict-origin-when-cross-origin."
+  }
+  assert {
+    condition     = length(one(aws_cloudfront_response_headers_policy.this[0].security_headers_config).content_type_options) == 1
+    error_message = "X-Content-Type-Options: nosniff should be sent."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.this.default_cache_behavior).response_headers_policy_id == "00000000-0000-0000-0000-00000000c5f0"
+    error_message = "The module's headers policy should replace the managed one."
+  }
+}
+
+run "rejects_content_security_policy_with_own_headers_policy" {
+  command = plan
+
+  variables {
+    content_security_policy    = "default-src 'self'"
+    response_headers_policy_id = "custom-policy-id"
+  }
+
+  expect_failures = [aws_s3_bucket.this]
+}
+
+run "rejects_multiline_content_security_policy" {
+  command = plan
+  variables {
+    content_security_policy = "default-src 'self';\nimg-src 'self'"
+  }
+  expect_failures = [var.content_security_policy]
+}
+
+run "rejects_empty_content_security_policy" {
+  command = plan
+  variables {
+    content_security_policy = "  "
+  }
+  expect_failures = [var.content_security_policy]
+}
+
+run "deploy_policy_grants_only_publish_actions" {
+  command = plan
+
+  assert {
+    condition = toset(flatten([
+      for s in jsondecode(output.deploy_policy_json).Statement : s.Action
+      ])) == toset([
+      "s3:ListBucket", "s3:PutObject", "s3:DeleteObject",
+      "cloudfront:CreateInvalidation", "cloudfront:GetInvalidation",
+    ])
+    error_message = "The deploy policy should grant exactly the five actions a sync-and-invalidate job needs."
   }
 }
 

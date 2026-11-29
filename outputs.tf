@@ -67,7 +67,7 @@ output "dns_managed_by_module" {
 }
 
 output "deploy_policy_json" {
-  description = "Least-privilege IAM policy for a CI job that publishes the site: sync objects to the bucket (including deletes) and invalidate the distribution's cache. Attach it to your deploy role."
+  description = "Least-privilege IAM policy for a CI job that publishes the site: sync objects to the bucket (including deletes), invalidate the distribution's cache and wait for the invalidation to finish. Attach it to your deploy role."
   value = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -86,7 +86,7 @@ output "deploy_policy_json" {
       {
         Sid      = "InvalidateCache"
         Effect   = "Allow"
-        Action   = ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation", "cloudfront:ListInvalidations"]
+        Action   = ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"]
         Resource = aws_cloudfront_distribution.this.arn
       },
     ]

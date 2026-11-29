@@ -101,9 +101,26 @@ variable "price_class" {
 }
 
 variable "response_headers_policy_id" {
-  description = "ID of a CloudFront response headers policy, for example one with your own Content-Security-Policy. When null, the AWS managed SecurityHeadersPolicy is used (HSTS, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, X-XSS-Protection)."
+  description = "ID of a CloudFront response headers policy you manage yourself. When null, the module creates its own policy if content_security_policy is set, and otherwise uses the AWS managed SecurityHeadersPolicy (HSTS, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, X-XSS-Protection). Cannot be combined with content_security_policy."
   type        = string
   default     = null
+}
+
+variable "content_security_policy" {
+  description = "Content-Security-Policy header value, e.g. \"default-src 'self'\". When set, the module creates a response headers policy that sends it along with Strict-Transport-Security (max-age one year), X-Content-Type-Options: nosniff, X-Frame-Options: DENY and Referrer-Policy: strict-origin-when-cross-origin, in place of the AWS managed SecurityHeadersPolicy. When null, no CSP is sent. Cannot be combined with response_headers_policy_id."
+  type        = string
+  default     = null
+
+  validation {
+    # 1783 characters is CloudFront's limit for this header's value. try()
+    # because Terraform < 1.12 doesn't short-circuit `||` past a null.
+    condition = var.content_security_policy == null || (
+      try(length(trimspace(var.content_security_policy)), 0) > 0 &&
+      try(length(var.content_security_policy), 0) <= 1783 &&
+      !can(regex("[\r\n]", var.content_security_policy))
+    )
+    error_message = "content_security_policy must be a non-empty, single-line header value of at most 1783 characters (CloudFront's limit)."
+  }
 }
 
 variable "geo_restriction" {
