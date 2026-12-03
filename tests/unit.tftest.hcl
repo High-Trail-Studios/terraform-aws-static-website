@@ -636,8 +636,6 @@ run "managed_security_headers_policy_by_default" {
 }
 
 run "content_security_policy_creates_headers_policy" {
-  command = plan
-
   variables {
     content_security_policy = "default-src 'none'; style-src 'self'"
   }
