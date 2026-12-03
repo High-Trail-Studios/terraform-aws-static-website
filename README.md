@@ -1,6 +1,6 @@
 # AWS Static Website Module
 
-This module assists in hosting a static website utilizing Cloudfront backed by a private S3 bucket. 
+This module assists in hosting a static website utilizing Cloudfront backed by a private S3 bucket.
 Supported content includes HTML, CSS, JS, images, the output of Hugo, Jekyll, Astro
 and the like. There's no server to run or patch, and no standing cost: a small site typically costs cents a
 month.
@@ -9,9 +9,9 @@ The module is entirely self contained including:
 - Register the URL
 - Use or Deploy a WAF
 - Use or Deploy an ACM cert
-- Deploy industry standard security headers 
+- Deploy industry standard security headers
 
-![Operating Diagram](./docs/Diagram.png)   
+![Operating Diagram](./docs/Diagram.png)  
 
 - **S3 and CloudFront are the only required pieces.** With no inputs
   you get a working HTTPS site at `dxxxx.cloudfront.net`. Add a domain, a
@@ -31,7 +31,7 @@ module "site" {
 
   name              = "my-site"
   error_document    = "404.html"
-  
+
   tags = {
     Owner       = "user"
     Environment = "dev"
