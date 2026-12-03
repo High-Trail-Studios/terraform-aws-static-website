@@ -1,59 +1,45 @@
-# terraform-aws-static-website
+# AWS Static Website Module
 
-Host a static site (HTML, CSS, JS, images, the output of Hugo, Jekyll, Astro
-and the like) from a private S3 bucket behind CloudFront. There's no server
-to run or patch, and no standing cost: a small site typically costs cents a
+This module assists in hosting a static website utilizing Cloudfront backed by a private S3 bucket. 
+Supported content includes HTML, CSS, JS, images, the output of Hugo, Jekyll, Astro
+and the like. There's no server to run or patch, and no standing cost: a small site typically costs cents a
 month.
 
-```
-viewer ──HTTPS──▶ CloudFront ──OAC (signed)──▶ private S3 bucket
-                     │
-                     ├─ optional: your domain + ACM certificate
-                     ├─ optional: Route 53 records
-                     └─ optional: country allow/block list, your WAF web ACL
-```
+The module is entirely self contained including:
+- Register the URL
+- Use or Deploy a WAF
+- Use or Deploy an ACM cert
+- Deploy industry standard security headers 
+
+![Operating Diagram](./docs/Diagram.png)   
 
 - **S3 and CloudFront are the only required pieces.** With no inputs
   you get a working HTTPS site at `dxxxx.cloudfront.net`. Add a domain, a
   certificate, Route 53 and geo-blocking as you need them.
-- **The bucket is private.** Only this distribution can read it, via Origin
+- **The bucket remains private.** Only this distribution can read it, via Origin
   Access Control. There's no public S3 website endpoint.
 - **Directory URLs work.** `/about/` serves `/about/index.html`, which a
   private S3 origin can't do on its own.
 - **Works from any provider region.** The certificate is pinned to us-east-1
   inside the module, so you don't need a provider alias.
 
-## Quick start
+# Usage
 
 ```hcl
 module "site" {
-  source = "github.com/High-Trail-Studios/terraform-aws-static-website"
+  source = "High-Trail-Studios/static-website/aws"
 
-  name           = "my-site"
-  error_document = "404.html" # optional
+  name              = "my-site"
+  error_document    = "404.html"
+  
+  tags = {
+    Owner       = "user"
+    Environment = "dev"
+  }
 }
-
-output "website_url" { value = module.site.website_url }
-output "bucket" { value = module.site.s3_bucket_name }
-output "distribution_id" { value = module.site.cloudfront_distribution_id }
 ```
 
-```sh
-terraform init
-terraform plan    # review: one bucket (+ settings), one function, one distribution
-terraform apply   # 5–15 minutes, mostly CloudFront deploying
-```
-
-Then upload your site and open it:
-
-```sh
-aws s3 sync ./public "s3://$(terraform output -raw bucket)" --delete
-terraform output -raw website_url   # open this in a browser
-```
-
-That's it. To use your own domain, read on.
-
-## Using your own domain
+## Using your domain already in Route 53
 
 Set `domain_names`. The first name is the certificate's primary name and the
 `website_url`. Where the certificate and DNS come from depends on two more
@@ -66,16 +52,9 @@ inputs:
 | set | unset | Uses your certificate; you create the `CNAME`s (`site_dns_records`). |
 | unset | unset | Module creates the certificate; you create the validation and site records. See [Using another DNS provider](#using-another-dns-provider). |
 
-### Route 53
-
 ```hcl
-module "site" {
-  source = "github.com/High-Trail-Studios/terraform-aws-static-website"
-
-  name              = "my-site"
-  domain_names      = ["example.com", "www.example.com"]
+  domain_names      = ["mysite.example.com"]
   route53_zone_name = "example.com"
-}
 ```
 
 The module creates `A` and `AAAA` alias records for each name. It never
@@ -83,7 +62,8 @@ overwrites an existing record, so if the hostname already points somewhere,
 `apply` stops with an error. See
 [Cutting over a live hostname](#cutting-over-a-live-hostname).
 
-### An existing certificate
+## Using your own certificate
+
 
 ```hcl
   domain_names        = ["www.example.com"]
@@ -95,7 +75,7 @@ from there) and must cover every name in `domain_names`. The module doesn't
 check coverage. CloudFront rejects the distribution at `apply` if a name is
 missing.
 
-### Using another DNS provider
+## Using another DNS provider
 
 Without Route 53, Terraform can't create the validation records that ACM
 needs, and CloudFront won't accept a certificate until ACM has issued it. So
@@ -175,7 +155,6 @@ resource "aws_iam_role_policy" "deploy" {
   policy = module.site.deploy_policy_json
 }
 ```
-
 ## Paths, index pages and errors
 
 S3 is a key-value store, not a file system. Requested through CloudFront, a
